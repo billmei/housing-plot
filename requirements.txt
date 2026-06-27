@@ -1,0 +1,9 @@
+geopandas>=1.0
+pandas>=2.0
+numpy>=1.24
+pyarrow>=14
+fsspec>=2023.0
+aiohttp>=3.9
+matplotlib>=3.7
+plotly>=5.20
+streamlit>=1.30

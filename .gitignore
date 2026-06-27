@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.streamlit/
+.ipynb_checkpoints/
+*.log
+.DS_Store
+data/ma_tracts_2020.geojson

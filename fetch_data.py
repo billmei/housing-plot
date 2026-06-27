@@ -12,22 +12,24 @@ DATA SOURCES
 The article uses two restricted/proprietary inputs that cannot be downloaded:
 the Census Bureau's Gridded Environmental Impact Frame and CoreLogic parcel
 records. We reproduce the *same concepts* from public data, using census
-**tracts** as the ~1 km^2 neighborhood unit:
+**tracts** as the ~1 km^2 neighborhood unit. Everything comes straight from
+the U.S. Census Bureau's own servers (census.gov):
 
   * Age/sex (ACS table B01001) and year-structure-built (B25034/B25035) come
-    from the open `spatial-ucr` S3 bucket, which mirrors the Census ACS
-    Summary File as per-table parquet files (geosnap project / UC Riverside).
-    We use the 2021 vintage = ACS 2017-2021 5-year, the latest available there.
-  * Tract geometry is the MassGIS 2020 census-tract release, mirrored on GitHub.
+    from the live Census Data API (api.census.gov), ACS 2019-2023 5-year
+    estimates -- the latest released vintage.
+  * Tract geometry is the Census Bureau's 2023 cartographic boundary file
+    (www2.census.gov, TIGER/GENZ2023), which uses 2020 census-tract
+    boundaries -- the same vintage the ACS 5-year estimates are tabulated on.
 
-(The Census Bureau's own hosts, census.gov, are blocked by this environment's
-network egress policy, so the S3 + GitHub mirrors stand in for them. Both serve
-the identical public-domain Census data.)
+The API requires a free key. Put it in a local `.env` file as
+`CENSUS_API_KEY=...` (request one at https://api.census.gov/data/key_signup.html);
+it is loaded with python-dotenv and never committed.
 
 DEFINITIONS (matching the article)
 ----------------------------------
   YWR        = (children under 18) / (working-age women, 18-64)
-  home_age   = survey_year - median_year_structure_built  (years)
+  home_age   = survey_year - avg_year_structure_built  (years)
 
 Run:  python fetch_data.py
 Output: data/boston_tracts.geojson  (one row per tract, with YWR + home_age)
@@ -35,19 +37,23 @@ Output: data/boston_tracts.geojson  (one row per tract, with YWR + home_age)
 
 from __future__ import annotations
 
+import json
+import os
 import pathlib
+import urllib.parse
+import urllib.request
 
 import geopandas as gpd
 import pandas as pd
-import pyarrow.parquet as pq
-import fsspec
+from dotenv import load_dotenv
 
 HERE = pathlib.Path(__file__).parent
 DATA = HERE / "data"
 
 # --- ACS vintage --------------------------------------------------------------
-# 2021 == ACS 2017-2021 5-year estimates (latest on the spatial-ucr mirror).
-ACS_YEAR = 2021
+# 2023 == ACS 2019-2023 5-year estimates (the latest released vintage).
+ACS_YEAR = 2023
+API_BASE = f"https://api.census.gov/data/{ACS_YEAR}/acs/acs5"
 
 # --- Geography: Massachusetts portion of the Boston-Cambridge-Newton MSA ------
 STATE_FIPS = "25"  # Massachusetts
@@ -59,17 +65,14 @@ BOSTON_METRO_COUNTIES = {
     "025": "Suffolk",
 }
 
-S3 = "https://spatial-ucr.s3.amazonaws.com/census/demographic_profile"
-AGE_SEX_URL = f"{S3}/{ACS_YEAR}/acs_{ACS_YEAR}_X01_AGE_AND_SEX_tract.parquet"
-HOUSING_URL = f"{S3}/{ACS_YEAR}/acs_{ACS_YEAR}_X25_HOUSING_CHARACTERISTICS_tract.parquet"
-
-GEOMETRY_FILE = DATA / "ma_tracts_2020.geojson"
-# MassGIS 2020 census tracts, mirrored on GitHub (the Census Bureau's own
-# www2.census.gov host is blocked by some networks).
-GEOMETRY_URL = ("https://raw.githubusercontent.com/carsonelmpicard/"
-                "Massachussets-tracts/main/Tracts.geojson")
+# Census Bureau 2023 cartographic boundary file for Massachusetts tracts
+# (2020 tract boundaries, 1:500k generalised). Pulled straight from census.gov.
+GEOMETRY_FILE = DATA / "ma_tracts_2023.geojson"
+GEOMETRY_URL = ("https://www2.census.gov/geo/tiger/GENZ2023/shp/"
+                "cb_2023_25_tract_500k.zip")
 
 # B01001 "Sex by Age" cells we need (estimate columns) -------------------------
+TOTAL_POP = "B01001_001E"  # total population (used to size/weight the plots)
 # Children under 18 = males under 18 + females under 18.
 MALE_UNDER_18 = ["B01001_003E", "B01001_004E", "B01001_005E", "B01001_006E"]
 FEMALE_UNDER_18 = ["B01001_027E", "B01001_028E", "B01001_029E", "B01001_030E"]
@@ -77,13 +80,12 @@ FEMALE_UNDER_18 = ["B01001_027E", "B01001_028E", "B01001_029E", "B01001_030E"]
 WOMEN_18_64 = [f"B01001_{n:03d}E" for n in range(31, 44)]
 
 MEDIAN_YEAR_BUILT = "B25035_001E"  # B25035: median year structure built
+TOTAL_UNITS = "B25034_001E"        # B25034: total housing units (year-built universe)
 
-# B25034 "Year Structure Built" brackets (ACS 2017-2021). We compute each
+# B25034 "Year Structure Built" brackets (ACS 2019-2023). We compute each
 # tract's *average* year built as a unit-weighted mean of bracket midpoints --
-# this matches the article's "average age of a neighborhood's homes" and, unlike
-# the mirror's B25035 median (suppressed to 0 for many tracts), is populated
-# everywhere there is housing. The open bottom bracket ("1939 or earlier") is
-# assigned a midpoint of 1925.
+# this matches the article's "average age of a neighborhood's homes". The open
+# bottom bracket ("1939 or earlier") is assigned a midpoint of 1925.
 YEAR_BUILT_BRACKETS = {
     "B25034_002E": 2020.5,  # Built 2020 or later
     "B25034_003E": 2014.5,  # 2010-2019
@@ -98,47 +100,80 @@ YEAR_BUILT_BRACKETS = {
 }
 
 
-def _read_tract_columns(url: str, columns: list[str]) -> pd.DataFrame:
-    """Read only `columns` (+ GEOID) for the parquet at `url` via HTTP range
-    requests, then keep just Massachusetts tracts."""
-    fh = fsspec.filesystem("https").open(url)
-    table = pq.read_table(fh, columns=["GEOID", *columns])
-    df = table.to_pandas().reset_index()  # GEOID is stored as the parquet index
-    # GEOID on this mirror is the 11-digit tract code, sometimes with a
-    # "14000US" summary-level prefix. Normalise to the bare 11 digits.
-    df["GEOID"] = df["GEOID"].astype(str).str.replace("14000US", "", regex=False)
-    df = df[df["GEOID"].str.startswith(STATE_FIPS)].copy()
-    return df
+def _get_key() -> str:
+    """Load the Census API key from the environment / a local .env file."""
+    load_dotenv(HERE / ".env")
+    key = os.environ.get("CENSUS_API_KEY", "").strip()
+    if not key:
+        raise SystemExit(
+            "CENSUS_API_KEY is not set. Add it to a local .env file "
+            "(CENSUS_API_KEY=...); request a free key at "
+            "https://api.census.gov/data/key_signup.html"
+        )
+    return key
+
+
+def _fetch_acs(variables: list[str], key: str) -> pd.DataFrame:
+    """Fetch `variables` for every Massachusetts tract from the Census Data API.
+
+    Returns a DataFrame indexed by the 11-digit tract GEOID. ACS annotates
+    missing/suppressed cells with large negative "jam" values; those are
+    coerced to NaN (none of our variables can legitimately be negative).
+    """
+    params = {
+        "get": ",".join(variables),
+        "for": "tract:*",
+        "in": f"state:{STATE_FIPS}",
+        "key": key,
+    }
+    url = f"{API_BASE}?{urllib.parse.urlencode(params)}"
+    with urllib.request.urlopen(url, timeout=120) as resp:
+        rows = json.load(resp)
+
+    header, *data = rows
+    df = pd.DataFrame(data, columns=header)
+    df["GEOID"] = df["state"] + df["county"] + df["tract"]
+
+    for col in variables:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+        df.loc[df[col] < 0, col] = pd.NA  # negative = ACS jam/suppression value
+    return df.set_index("GEOID")[variables]
 
 
 def main() -> None:
-    print(f"Reading age/sex (B01001) for {ACS_YEAR} ...")
-    age = _read_tract_columns(AGE_SEX_URL, MALE_UNDER_18 + FEMALE_UNDER_18 + WOMEN_18_64)
+    key = _get_key()
+
+    print(f"Fetching ACS {ACS_YEAR} 5-year age/sex (B01001) from api.census.gov ...")
+    age_vars = [TOTAL_POP, *MALE_UNDER_18, *FEMALE_UNDER_18, *WOMEN_18_64]
+    age = _fetch_acs(age_vars, key)
+    age["pop"] = age[TOTAL_POP]
     age["children_u18"] = age[MALE_UNDER_18 + FEMALE_UNDER_18].sum(axis=1)
     age["women_18_64"] = age[WOMEN_18_64].sum(axis=1)
-    age = age[["GEOID", "children_u18", "women_18_64"]]
+    age = age[["pop", "children_u18", "women_18_64"]]
 
-    print("Reading housing year-built (B25034 brackets + B25035 median) ...")
-    brackets = list(YEAR_BUILT_BRACKETS)
-    house = _read_tract_columns(HOUSING_URL, [MEDIAN_YEAR_BUILT, "B25034_001E", *brackets])
-    house = house.rename(columns={MEDIAN_YEAR_BUILT: "median_year_built"})
+    print(f"Fetching ACS {ACS_YEAR} 5-year housing year-built (B25034/B25035) ...")
+    house_vars = [MEDIAN_YEAR_BUILT, TOTAL_UNITS, *YEAR_BUILT_BRACKETS]
+    house = _fetch_acs(house_vars, key)
+    house = house.rename(columns={MEDIAN_YEAR_BUILT: "median_year_built",
+                                  TOTAL_UNITS: "housing_units"})
     # Unit-weighted mean year built from the bracket midpoints.
     weighted = sum(house[col] * mid for col, mid in YEAR_BUILT_BRACKETS.items())
-    total_units = house["B25034_001E"]
-    house["avg_year_built"] = (weighted / total_units).where(total_units > 0)
-    house = house[["GEOID", "median_year_built", "avg_year_built"]]
+    house["avg_year_built"] = (weighted / house["housing_units"]).where(
+        house["housing_units"] > 0)
+    house = house[["housing_units", "median_year_built", "avg_year_built"]]
 
-    df = age.merge(house, on="GEOID", how="inner")
+    df = age.join(house, how="outer")
 
     if not GEOMETRY_FILE.exists():
-        print("Downloading tract geometry (MassGIS 2020) ...")
+        print("Downloading tract geometry (census.gov GENZ2023) ...")
         DATA.mkdir(exist_ok=True)
-        fsspec.filesystem("https").get_file(GEOMETRY_URL, str(GEOMETRY_FILE))
+        geo = gpd.read_file(GEOMETRY_URL)
+        geo.to_file(GEOMETRY_FILE, driver="GeoJSON")
 
-    print("Loading tract geometry (MassGIS 2020) ...")
+    print("Loading tract geometry (census.gov GENZ2023) ...")
     gdf = gpd.read_file(GEOMETRY_FILE)
-    gdf["GEOID"] = gdf["GEOID20"].astype(str)
-    gdf["county_fips"] = gdf["GEOID"].str[2:5]
+    gdf["GEOID"] = gdf["GEOID"].astype(str)
+    gdf["county_fips"] = gdf["COUNTYFP"].astype(str)
     gdf = gdf[gdf["county_fips"].isin(BOSTON_METRO_COUNTIES)].copy()
     gdf["county"] = gdf["county_fips"].map(BOSTON_METRO_COUNTIES)
 
@@ -154,13 +189,12 @@ def main() -> None:
     gdf.loc[gdf["women_18_64"] < 1, "ywr"] = pd.NA
 
     keep = [
-        "GEOID", "county", "NAMELSAD20",
-        "children_u18", "women_18_64", "ywr",
-        "median_year_built", "avg_year_built", "home_age",
-        "POP20", "HOUSING20", "geometry",
+        "GEOID", "county", "NAMELSAD",
+        "pop", "children_u18", "women_18_64", "ywr",
+        "housing_units", "median_year_built", "avg_year_built", "home_age",
+        "geometry",
     ]
-    gdf = gdf[keep].rename(columns={"NAMELSAD20": "tract_name", "POP20": "pop",
-                                    "HOUSING20": "housing_units"})
+    gdf = gdf[keep].rename(columns={"NAMELSAD": "tract_name"})
 
     out = DATA / "boston_tracts.geojson"
     gdf.to_file(out, driver="GeoJSON")

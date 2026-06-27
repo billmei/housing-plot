@@ -4,4 +4,6 @@ __pycache__/
 .ipynb_checkpoints/
 *.log
 .DS_Store
-data/ma_tracts_2020.geojson
+data/ma_tracts_2023.geojson
+.venv/
+.env

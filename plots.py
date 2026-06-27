@@ -68,8 +68,8 @@ def make_map(gdf: gpd.GeoDataFrame) -> None:
                    fontsize=11)
 
     fig.text(0.5, 0.06,
-             "Source: US Census Bureau ACS 2017-2021 (table B01001), "
-             "tract geometry MassGIS 2020",
+             "Source: US Census Bureau ACS 2019-2023 (table B01001), "
+             "tract geometry census.gov TIGER 2023",
              ha="center", fontsize=8, color="#666")
     fig.tight_layout()
     fig.savefig(OUT / "ywr_map_boston.png", dpi=200,
@@ -110,7 +110,7 @@ def make_curve(gdf: gpd.GeoDataFrame) -> None:
     ax.set_xlabel("Average age of a neighborhood's homes (years)", fontsize=12)
     ax.set_ylabel("Youth-Woman Ratio", fontsize=12)
     ax.set_title("Boston Metro: Youth-Woman Ratio by Age of Housing Stock\n"
-                 "ACS 2017-2021, census tracts",
+                 "ACS 2019-2023, census tracts",
                  fontsize=14, fontweight="bold")
     ax.set_ylim(0, min(1.3, df["ywr"].quantile(0.995)))
     ax.grid(True, alpha=0.25)

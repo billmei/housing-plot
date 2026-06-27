@@ -65,8 +65,8 @@ st.caption(
     "Reproduction of the two figures from Colin Williams' Institute for Family "
     "Studies essay, using public Census data. **Youth-to-Woman Ratio (YWR)** = "
     "children under 18 per working-age woman (18–64). Neighborhood = census "
-    "tract. Data: ACS 2017–2021 (table B01001 for age/sex, B25034 for year "
-    "built); tract geometry from MassGIS 2020."
+    "tract. Data: ACS 2019–2023 (table B01001 for age/sex, B25034 for year "
+    "built); tract geometry from census.gov TIGER 2023."
 )
 
 # ----------------------------------------------------------------------------
@@ -156,10 +156,11 @@ data, using census tracts as the ~1 km² neighborhood unit.
   **B25034** "year structure built" brackets (bracket midpoints; the
   open "1939 or earlier" bracket is assigned 1925).
 
-**Sources.** ACS 2017–2021 5-year estimates via the open `spatial-ucr` S3
-mirror of the Census Summary File; tract geometry from the MassGIS 2020 census
-release. Geography: the Massachusetts counties of the Boston-Cambridge-Newton
-metro (Suffolk, Middlesex, Norfolk, Essex, Plymouth).
+**Sources.** ACS 2019–2023 5-year estimates from the live Census Data API
+(api.census.gov); tract geometry from the Census Bureau's 2023 cartographic
+boundary file (census.gov TIGER/GENZ2023). Geography: the Massachusetts
+counties of the Boston-Cambridge-Newton metro (Suffolk, Middlesex, Norfolk,
+Essex, Plymouth).
 
 **Caveats.** Tracts are coarser than the article's 1 km² grid; the YWR is a
 migration-and-fertility composite, not a pure birth rate; and this is the

@@ -5,3 +5,5 @@ python-dotenv>=1.0
 matplotlib>=3.7
 plotly>=5.20
 streamlit>=1.30
+folium>=0.16
+streamlit-folium>=0.20

@@ -176,10 +176,11 @@ geometry file.
 * `plots.py` → `outputs/ywr_map_boston.png`, `outputs/ywr_vs_homeage_boston.png`.
   Committed. Both visually match the article (red urban core / green suburbs;
   hump peaking ~50-yr-old homes).
-* `app.py` → Streamlit app (matplotlib map + plotly curve).
-* The map in `app.py` is drawn with **matplotlib** (`st.pyplot`), not plotly's
-  geo/tile choropleth — kept from the earlier build because plotly geo maps fetch
-  topojson/tiles from a CDN. Plotly cartesian charts (the curve) are fine.
+* `app.py` → Streamlit app: an **interactive Leaflet/folium choropleth**
+  (`streamlit-folium`) where hovering a tract highlights it and shows its name +
+  stats; the plotly "hump" curve; and two sortable tables (top-10 by YWR and the
+  full raw dataset, sorted by YWR, re-sortable on any column). The static
+  matplotlib map lives only in `plots.py` now (the committed PNGs).
 
 ## Possible next steps (not yet done)
 
